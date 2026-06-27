@@ -1,49 +1,56 @@
 package main
 
 import (
-	"bufio"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
+
+	"charm.land/bubbles/v2/table"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/ize-302/systemd-tui/internal"
 )
-
-type LoadStatus string
-
-const (
-	Loaded   LoadStatus = "loaded"
-	NotFound LoadStatus = "not-found"
-)
-
-type ActiveStatus string
-
-const (
-	Active   ActiveStatus = "active"
-	Inactive ActiveStatus = "inactive"
-)
-
-type SubStatus string
-
-const (
-	Running SubStatus = "running"
-	Dead    SubStatus = "dead"
-	Exited  SubStatus = "exited"
-	Failed  SubStatus = "failed"
-)
-
-type Unit struct {
-	Name        string
-	Load        LoadStatus
-	Active      ActiveStatus
-	Sub         SubStatus
-	Description string
-}
 
 func checkErr(e error) {
 	if e != nil {
 		panic(e)
 	}
+}
+
+var baseStyle = lipgloss.NewStyle().Border(lipgloss.NormalBorder()).BorderForeground(lipgloss.Color("240"))
+
+type model struct {
+	table table.Model
+}
+
+func (m model) Init() tea.Cmd { return nil }
+
+func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	switch msg := msg.(type) {
+	case tea.KeyPressMsg:
+		switch msg.String() {
+		case "esc":
+			if m.table.Focused() {
+				m.table.Blur()
+			} else {
+				m.table.Focus()
+			}
+		case "q", "ctrl+c":
+			return m, tea.Quit
+		case "enter":
+			return m, tea.Batch(
+				tea.Printf("Let's go to %s!", m.table.SelectedRow()[1]),
+			)
+		}
+	}
+	m.table, cmd = m.table.Update(msg)
+	return m, cmd
+}
+
+func (m model) View() tea.View {
+	return tea.NewView(baseStyle.Render(m.table.View()) + "\n  " + m.table.HelpView() + "\n")
 }
 
 func main() {
@@ -67,45 +74,49 @@ func main() {
 	err = os.WriteFile(fname, out, 0o666)
 	checkErr(err)
 
-	units, err := extractUnits(tmpFile)
+	// handle table
+
+	columns := []table.Column{
+		{Title: "Unit", Width: 40},
+		{Title: "Load", Width: 10},
+		{Title: "Active", Width: 10},
+		{Title: "Sub", Width: 10},
+		{Title: "Description", Width: 90},
+	}
+	rows := []table.Row{}
+
+	units, err := internal.ExtractUnits(tmpFile)
+	for _, u := range units {
+		row := table.Row{u.Name, string(u.Load), string(u.Active), string(u.Sub), u.Description}
+		rows = append(rows, row)
+	}
 	checkErr(err)
+
+	t := table.New(
+		table.WithColumns(columns),
+		table.WithRows(rows),
+		table.WithFocused(true),
+		table.WithHeight(35),
+		table.WithWidth(160),
+	)
+
+	s := table.DefaultStyles()
+	s.Header = s.Header.
+		BorderStyle(lipgloss.NormalBorder()).
+		BorderForeground(lipgloss.Color("240")).
+		BorderBottom(true).
+		Bold(false)
+	s.Selected = s.Selected.
+		Foreground(lipgloss.Color("229")).
+		Background(lipgloss.Color("57")).
+		Bold(false)
+	t.SetStyles(s)
+
+	m := model{t}
+	if _, err := tea.NewProgram(m).Run(); err != nil {
+		fmt.Println("Error running program:", err)
+		os.Exit(1)
+	}
 
 	fmt.Println("units count: ", len(units))
-}
-
-func extractUnits(tmpFile *os.File) ([]Unit, error) {
-	file, err := os.Open(tmpFile.Name())
-	checkErr(err)
-	defer file.Close()
-
-	var units []Unit
-
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		text := scanner.Text()
-		fields := strings.Fields(text)
-
-		// I use .service to tell if line represents a service
-		if strings.Contains(text, ".service") {
-			var unit Unit
-
-			if fields[0] == "●" {
-				unit.Name = fields[1]
-				unit.Load = LoadStatus(fields[2])
-				unit.Active = ActiveStatus(fields[3])
-				unit.Sub = SubStatus(fields[4])
-				unit.Description = strings.Join(fields[5:], " ")
-			} else {
-				unit.Name = fields[0]
-				unit.Load = LoadStatus(fields[1])
-				unit.Active = ActiveStatus(fields[2])
-				unit.Sub = SubStatus(fields[3])
-				unit.Description = strings.Join(fields[4:], " ")
-			}
-
-			units = append(units, unit)
-			fmt.Println("unit: ", unit)
-		}
-	}
-	return units, nil
 }
